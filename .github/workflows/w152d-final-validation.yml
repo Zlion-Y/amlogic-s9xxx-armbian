@@ -1,0 +1,55 @@
+name: Validate W152D follow-up fixes
+on:
+  push:
+    branches: [w152d-final-validation-1129-lf]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rebuild:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - name: Install image and device-tree tools
+        run: |
+          sudo apt-get update
+          curl -fsSL --retry 3 https://ophub.org/ubuntu2404-build-armbian-depends -o /tmp/ophub-depends
+          sudo xargs -a /tmp/ophub-depends apt-get install -y
+          sudo apt-get install -y device-tree-compiler pigz dosfstools e2fsprogs
+      - name: Prepare verified upstream inputs and candidate DTBs
+        run: bash .github/scripts/w152d-final-inputs.sh
+      - name: Run the standard ophub rebuild
+        uses: ./
+        with:
+          build_target: armbian
+          armbian_path: build/output/images/*.img.gz
+          armbian_board: w152d
+          armbian_kernel: 6.12.119
+          auto_kernel: false
+          kernel_repo: ophub/kernel
+          kernel_usage: stable
+          armbian_fstype: ext4
+          builder_name: ophub
+      - name: Verify the finished image
+        run: |
+          set -euo pipefail
+          test "$PACKAGED_STATUS" = success
+          shopt -s nullglob
+          images=("$PACKAGED_OUTPUTPATH"/*_w152d_*.img.gz)
+          test "${#images[@]}" -eq 1
+          sudo unshare --mount --propagation private bash .github/scripts/w152d-final-check.sh "${images[0]}" "$PWD" | tee image-verification.log
+          mkdir -p audit-artifact
+          mv -- "${images[0]}" audit-artifact/
+          mv image-verification.log audit-artifact/
+          cp /tmp/w152d-pinned-inputs audit-artifact/source-refs.txt
+          (cd audit-artifact && sha256sum *.img.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w152d-final-6.12.119
+          path: audit-artifact/
+          if-no-files-found: error
+          compression-level: 0
