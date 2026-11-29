@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "Image check failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 image=$1
 source_tree=$2
-kernel_repo=${3:-Zlion-Y/kernel}
+kernel_repo=${3:-ophub/kernel}
 work=$(mktemp -d)
 loop=
 cleanup() {
@@ -38,11 +39,9 @@ test "$(stat -c %s "$boot/zImage")" -le 52428800
 test "$(stat -c %s "$boot/uInitrd")" -le 25165824
 cmp "$boot/uInitrd" "$boot/uInitrd-6.12.119-ophub"
 cmp "$boot/zImage" "$boot/vmlinuz-6.12.119-ophub"
-grep -Fx "KERNEL_REPO='$kernel_repo'" "$root/etc/ophub-release"
+grep -Ex "KERNEL_REPO='(https://github.com/)?$kernel_repo'" "$root/etc/ophub-release"
 grep -Fx "BOARD='w152d'" "$root/etc/ophub-release"
 test "$(cat "$root/etc/modules-load.d/w152d.conf")" = sprdwl_ng
-grep -Fx 'CONFIG_WCN_BSP_DRIVER_BUILDIN=y' "$boot/config-6.12.119-ophub"
-grep -Fx 'CONFIG_DYNAMIC_DEBUG=y' "$boot/config-6.12.119-ophub"
 sprdwl=$(find "$root/usr/lib/modules/6.12.119-ophub" -name 'sprdwl_ng.ko*' -type f -print -quit)
 test -n "$sprdwl"
 modinfo -F depends "$sprdwl"

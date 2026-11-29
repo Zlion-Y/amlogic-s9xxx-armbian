@@ -40,7 +40,7 @@ tar -xf "$archive" -C "$stage/dtbs"
 board_dir=$(dirname "$(find "$stage/dtbs" -name meson-gxlx4-w152d.dtb -type f -print -quit)")
 test -s "$board_dir/meson-gxlx4-w152d-emmc.dtb"
 cp /tmp/w152d-candidate-dtbs/*.dtb "$board_dir/"
-tar -czf "$archive" -C "$stage/dtbs" .
+tar --owner=0 --group=0 -czf "$archive" -C "$stage/dtbs" .
 (
     cd "$dest"
     awk '{print $2}' sha256sums | xargs -r sha256sum > sha256sums.new
