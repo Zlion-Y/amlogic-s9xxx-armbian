@@ -1,0 +1,95 @@
+name: Validate combined W152D support
+on:
+  push:
+    branches: [w152d-combined-validation-r3-1129]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  LINUX_REF: 9efbdf4a15fb4a8abd10ea6d66cbd04595816804
+  CONFIG_REF: ddb36e8eeb1447dbef7b2702050a486be9be345e
+  ARMBIAN_REF: 93880b796784934f79065af79d95b03cd6b6f90c
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/download-artifact@v4
+        with:
+          name: w152d-combined-kernel
+          run-id: 46237104591
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: candidate/
+      - name: Verify the previously built kernel for the same source and configuration
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$ARMBIAN_REF"
+          grep -Fx "linux=$LINUX_REF" candidate/source-refs.txt
+          grep -Fx "config=$CONFIG_REF" candidate/source-refs.txt
+          grep -Fx 'workflow=ca26e0db8815bc82f7869a0f12c5c96b5984fda5' candidate/source-refs.txt
+          (cd candidate && sha256sum -c SHA256SUMS)
+          printf '%s\n' "linux=$LINUX_REF" "config=$CONFIG_REF" "armbian=$ARMBIAN_REF" "workflow=$GITHUB_SHA" "kernel_run=46237104591" > candidate/source-refs.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w152d-combined-kernel
+          path: candidate/
+          if-no-files-found: error
+          compression-level: 0
+
+  rebuild:
+    needs: kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/download-artifact@v4
+        with:
+          name: w152d-combined-kernel
+          path: candidate/
+      - name: Install image and device-tree tools
+        run: |
+          sudo apt-get update
+          curl -fsSL --retry 3 https://ophub.org/ubuntu2404-build-armbian-depends -o /tmp/ophub-depends
+          sudo xargs -a /tmp/ophub-depends apt-get install -y
+          sudo apt-get install -y device-tree-compiler pigz dosfstools e2fsprogs u-boot-tools
+      - name: Prepare verified build inputs
+        run: bash .github/scripts/w152d-combined-inputs.sh
+      - name: Run the standard ophub rebuild
+        uses: ./
+        with:
+          build_target: armbian
+          armbian_path: build/output/images/*.img.gz
+          armbian_board: w152d
+          armbian_kernel: 6.12.119
+          auto_kernel: false
+          kernel_repo: ophub/kernel
+          kernel_usage: stable
+          armbian_fstype: ext4
+          builder_name: ophub
+      - name: Verify the finished image
+        run: |
+          set -euo pipefail
+          test "$PACKAGED_STATUS" = success
+          shopt -s nullglob
+          images=("$PACKAGED_OUTPUTPATH"/*_w152d_*.img.gz)
+          test "${#images[@]}" -eq 1
+          sudo unshare --mount --propagation private bash .github/scripts/w152d-combined-check.sh "${images[0]}" "$PWD" | tee image-verification.log
+          mkdir -p audit-artifact
+          mv -- "${images[0]}" audit-artifact/
+          mv image-verification.log audit-artifact/
+          cp candidate/source-refs.txt audit-artifact/
+          (cd audit-artifact && sha256sum *.img.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w152d-combined-image
+          path: audit-artifact/
+          if-no-files-found: error
+          compression-level: 0
