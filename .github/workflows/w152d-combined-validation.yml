@@ -1,0 +1,113 @@
+name: Validate combined W152D support
+on:
+  push:
+    branches: [w152d-combined-validation-1129]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  LINUX_REF: 9efbdf4a15fb4a8abd10ea6d66cbd04595816804
+  CONFIG_REF: ddb36e8eeb1447dbef7b2702050a486be9be345e
+  ARMBIAN_REF: 192565d1d81d1a0f473a8f047376753e456d45b6
+jobs:
+  kernel:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Prepare kernel source and configuration pins
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$ARMBIAN_REF"
+          branch=refs/heads/w152d-combined-1129
+          test "$(git ls-remote https://github.com/Zlion-Y/linux-6.12.y "$branch" | cut -f1)" = "$LINUX_REF"
+          mkdir -p kernel-candidate-config /builder 2>/dev/null || sudo install -d -o "$USER" /builder
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/Zlion-Y/kernel/$CONFIG_REF/kernel-config/release/stable/config-6.12" -o kernel-candidate-config/config-6.12
+          curl -fsSL --retry 3 https://ophub.org/ubuntu2604-build-armbian-depends -o /tmp/ophub-depends
+          sudo apt-get update
+          sudo xargs -a /tmp/ophub-depends apt-get install -y
+      - name: Compile stable kernel using ophub recompile
+        uses: ./
+        with:
+          build_target: kernel
+          kernel_source: Zlion-Y/linux-6.12.y@w152d-combined-1129
+          kernel_version: 6.12.y
+          kernel_auto: true
+          delete_source: true
+          kernel_package: all
+          kernel_toolchain: gcc
+          kernel_sign: -ophub
+          kernel_config: kernel-candidate-config
+          docker_hostpath: /builder
+          docker_image: ophub/armbian-resolute:arm64
+      - name: Verify kernel release and preserve the candidate bundle
+        run: |
+          set -euo pipefail
+          test "$PACKAGED_STATUS" = success
+          test "$(git ls-remote https://github.com/Zlion-Y/linux-6.12.y refs/heads/w152d-combined-1129 | cut -f1)" = "$LINUX_REF"
+          install -d candidate
+          install -m 0644 "$PACKAGED_OUTPUTPATH/6.12.119-ophub.tar.gz" candidate/
+          printf '%s\n' "linux=$LINUX_REF" "config=$CONFIG_REF" "armbian=$ARMBIAN_REF" "workflow=$GITHUB_SHA" > candidate/source-refs.txt
+          (cd candidate && sha256sum *.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w152d-combined-kernel
+          path: candidate/
+          if-no-files-found: error
+          compression-level: 0
+
+  rebuild:
+    needs: kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/download-artifact@v4
+        with:
+          name: w152d-combined-kernel
+          path: candidate/
+      - name: Install image and device-tree tools
+        run: |
+          sudo apt-get update
+          curl -fsSL --retry 3 https://ophub.org/ubuntu2404-build-armbian-depends -o /tmp/ophub-depends
+          sudo xargs -a /tmp/ophub-depends apt-get install -y
+          sudo apt-get install -y device-tree-compiler pigz dosfstools e2fsprogs
+      - name: Prepare verified build inputs
+        run: bash .github/scripts/w152d-combined-inputs.sh
+      - name: Run the standard ophub rebuild
+        uses: ./
+        with:
+          build_target: armbian
+          armbian_path: build/output/images/*.img.gz
+          armbian_board: w152d
+          armbian_kernel: 6.12.119
+          auto_kernel: false
+          kernel_repo: ophub/kernel
+          kernel_usage: stable
+          armbian_fstype: ext4
+          builder_name: ophub
+      - name: Verify the finished image
+        run: |
+          set -euo pipefail
+          test "$PACKAGED_STATUS" = success
+          shopt -s nullglob
+          images=("$PACKAGED_OUTPUTPATH"/*_w152d_*.img.gz)
+          test "${#images[@]}" -eq 1
+          sudo unshare --mount --propagation private bash .github/scripts/w152d-combined-check.sh "${images[0]}" "$PWD" | tee image-verification.log
+          mkdir -p audit-artifact
+          mv -- "${images[0]}" audit-artifact/
+          mv image-verification.log audit-artifact/
+          cp candidate/source-refs.txt audit-artifact/
+          (cd audit-artifact && sha256sum *.img.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w152d-combined-image
+          path: audit-artifact/
+          if-no-files-found: error
+          compression-level: 0
